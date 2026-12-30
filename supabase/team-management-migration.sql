@@ -164,3 +164,63 @@ for select to authenticated using (public.nexora_is_org_member(organization_id))
 
 -- Membership changes are intentionally not open to browser-side inserts.
 -- A verified invitation workflow must be added before members can be invited.
+
+-- Invitation tokens are stored as hashes; only the invited, verified email can redeem one.
+create table if not exists public.organization_invitations (
+  id uuid primary key default gen_random_uuid(),
+  organization_id uuid not null references public.organizations(id) on delete cascade,
+  invited_email text not null,
+  role text not null check (role in ('admin','member','viewer')),
+  token_hash text not null unique,
+  invited_by uuid not null references auth.users(id) on delete restrict,
+  expires_at timestamptz not null default (now() + interval '7 days'),
+  accepted_at timestamptz,
+  created_at timestamptz not null default now()
+);
+create index if not exists org_invites_org_idx on public.organization_invitations(organization_id, created_at desc);
+alter table public.organization_invitations enable row level security;
+
+create or replace function public.nexora_create_invitation(target_org uuid, target_email text, target_role text default 'member')
+returns text language plpgsql security definer
+set search_path = public
+as $$
+declare token_value text;
+declare actor_role text;
+begin
+  actor_role := public.nexora_org_role(target_org);
+  if actor_role not in ('owner','admin') then raise exception 'Only organisation owners or admins can invite members'; end if;
+  if target_role not in ('admin','member','viewer') then raise exception 'Invalid role'; end if;
+  if target_role = 'admin' and actor_role <> 'owner' then raise exception 'Only the owner can invite an admin'; end if;
+  if target_email is null or position('@' in target_email) < 2 then raise exception 'Enter a valid email address'; end if;
+  token_value := encode(gen_random_bytes(32), 'hex');
+  insert into public.organization_invitations(organization_id, invited_email, role, token_hash, invited_by)
+  values (target_org, lower(trim(target_email)), target_role, encode(digest(token_value, 'sha256'), 'hex'), auth.uid());
+  return token_value;
+end;
+$$;
+
+create or replace function public.nexora_accept_invitation(invite_token text)
+returns uuid language plpgsql security definer
+set search_path = public
+as $$
+declare invitation public.organization_invitations%rowtype;
+begin
+  if auth.uid() is null or auth.jwt()->>'email' is null then raise exception 'Sign in with a verified email first'; end if;
+  select * into invitation from public.organization_invitations
+  where token_hash = encode(digest(coalesce(invite_token,''), 'sha256'), 'hex')
+    and accepted_at is null and expires_at > now()
+    and invited_email = lower(auth.jwt()->>'email')
+  limit 1;
+  if invitation.id is null then raise exception 'Invitation is invalid, expired, already used, or belongs to another email'; end if;
+  insert into public.organization_members(organization_id, user_id, role)
+  values (invitation.organization_id, auth.uid(), invitation.role)
+  on conflict (organization_id, user_id) do nothing;
+  update public.organization_invitations set accepted_at = now() where id = invitation.id;
+  return invitation.organization_id;
+end;
+$$;
+
+revoke all on function public.nexora_create_invitation(uuid,text,text) from public;
+revoke all on function public.nexora_accept_invitation(text) from public;
+grant execute on function public.nexora_create_invitation(uuid,text,text) to authenticated;
+grant execute on function public.nexora_accept_invitation(text) to authenticated;
