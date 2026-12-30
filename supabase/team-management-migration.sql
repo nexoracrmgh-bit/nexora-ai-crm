@@ -188,7 +188,7 @@ declare token_value text;
 declare actor_role text;
 begin
   actor_role := public.nexora_org_role(target_org);
-  if actor_role not in ('owner','admin') then raise exception 'Only organisation owners or admins can invite members'; end if;
+  if actor_role is null or actor_role not in ('owner','admin') then raise exception 'Only organisation owners or admins can invite members'; end if;
   if target_role not in ('admin','member','viewer') then raise exception 'Invalid role'; end if;
   if target_role = 'admin' and actor_role <> 'owner' then raise exception 'Only the owner can invite an admin'; end if;
   if target_email is null or position('@' in target_email) < 2 then raise exception 'Enter a valid email address'; end if;
