@@ -138,7 +138,7 @@ for insert to authenticated with check (
   and user_id = auth.uid()
   and exists (
     select 1 from public.leads l
-    where l.id = lead_id and l.organization_id = organization_id
+    where l.id = lead_activities.lead_id and l.organization_id = lead_activities.organization_id
   )
 );
 create policy "Owners admins delete organisation activities" on public.lead_activities
